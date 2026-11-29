@@ -26,6 +26,9 @@ get up to five recent calendar years of historical demand and three annual
 projections. The selected-product endpoint supports the same parameter, for
 example `GET /api/forecast/product/1?view=yearly`. Yearly projections require
 stock-out history in at least three of the five displayed years.
+Download one product's forecast as CSV with
+`GET /api/forecast/export?productId=1` (or add `&view=yearly`). The endpoint
+returns an attachment containing historical and projected demand rows.
 
 ## Top products by month
 
@@ -46,3 +49,7 @@ Workbench. Run it last because it replaces stored procedures from the earlier
 scripts with definitions matching the current backend. The script targets
 `inventory_db`; change its `USE` statement if your database has a different
 name.
+
+The `sp_get_all_products` procedure returns at most 50 products per request,
+ordered by name. The products endpoint does not currently expose page or offset
+parameters for fetching additional products.

@@ -39,7 +39,8 @@ BEGIN
   LEFT JOIN categories AS c
     ON c.id = p.category_id AND c.user_id = p.user_id
   WHERE p.user_id = p_user_id
-  ORDER BY p.name;
+  ORDER BY p.name
+  LIMIT 50;
 END$$
 
 CREATE PROCEDURE sp_get_product_by_id(
