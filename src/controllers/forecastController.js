@@ -104,33 +104,147 @@ function getView(req, res) {
   return view;
 }
 
+async function loadProductForecast(productId, userId, view) {
+  const product = await Product.getById(productId, userId);
+  if (!product) return null;
+
+  const data =
+    view === 'yearly'
+      ? await Forecast.getYearlyDemand(productId, userId)
+      : await Forecast.getMonthlyDemand(productId, userId, 12);
+  const analysis = normalizeForecastNumbers(
+    view === 'yearly'
+      ? analyzeYearlySeries(data)
+      : { ...analyzeSeries(data), view }
+  );
+  return {
+    product: { id: numericValue(product.id), name: product.name },
+    ...analysis,
+  };
+}
+
+const csvColumns = [
+  'record_type',
+  'product_id',
+  'product_name',
+  'view',
+  'status',
+  'label',
+  'message',
+  'data_points',
+  'year',
+  'month',
+  'demand',
+  'predicted_demand',
+  'confidence',
+  'direction',
+  'seasonal_multiplier',
+];
+
+function csvCell(value) {
+  if (value === undefined || value === null) return '';
+  let text = String(value);
+  if (typeof value === 'string' && /^[\s]*[=+\-@]/.test(value)) {
+    text = `'${text}`;
+  }
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function forecastToCsv(forecast, view) {
+  const common = {
+    product_id: forecast.product.id,
+    product_name: forecast.product.name,
+    view,
+    status: forecast.status,
+    label: forecast.label,
+    message: forecast.message,
+    data_points: forecast.data_points,
+    confidence: forecast.confidence,
+  };
+  const records = [
+    ...(forecast.history || []).map(point => ({
+      ...common,
+      record_type: 'history',
+      year: point.year,
+      month: point.month,
+      demand: point.demand,
+    })),
+    ...(forecast.projections || []).map(point => ({
+      ...common,
+      record_type: 'projection',
+      year: point.year,
+      month: point.month,
+      predicted_demand: point.predicted_demand,
+      confidence: point.confidence,
+      direction: point.direction,
+      seasonal_multiplier: point.seasonal_multiplier,
+    })),
+  ];
+
+  if (records.length === 0) {
+    records.push({
+      ...common,
+      record_type: 'summary',
+      year: forecast.forecast?.year,
+      month: forecast.forecast?.month,
+      predicted_demand: forecast.forecast?.predicted_demand,
+    });
+  }
+
+  return [
+    csvColumns.map(csvCell).join(','),
+    ...records.map(record =>
+      csvColumns.map(column => csvCell(record[column])).join(',')
+    ),
+  ].join('\r\n');
+}
+
 exports.getProductForecast = async (req, res) => {
   try {
     const view = getView(req, res);
     if (!view) return;
 
-    const product = await Product.getById(req.params.productId, req.user.id);
-    if (!product) return res.status(404).json({ message: 'Not found' });
-
-    const data =
-      view === 'yearly'
-        ? await Forecast.getYearlyDemand(req.params.productId, req.user.id)
-        : await Forecast.getMonthlyDemand(
-            req.params.productId,
-            req.user.id,
-            24
-          );
-    const analysis = normalizeForecastNumbers(
-      view === 'yearly'
-        ? analyzeYearlySeries(data)
-        : { ...analyzeSeries(data), view }
+    const forecast = await loadProductForecast(
+      req.params.productId,
+      req.user.id,
+      view
     );
-    res.json({
-      product: { id: numericValue(product.id), name: product.name },
-      ...analysis,
-    });
+    if (!forecast) return res.status(404).json({ message: 'Not found' });
+    res.json(forecast);
   } catch (e) {
     res.status(500).json({ message: e.message });
+  }
+};
+
+exports.exportProductForecast = async (req, res) => {
+  try {
+    const rawProductId = req.query.productId;
+    const productId =
+      typeof rawProductId === 'string' ? Number(rawProductId) : NaN;
+    if (!Number.isSafeInteger(productId) || productId <= 0) {
+      return res.status(400).json({
+        message: 'productId must be a positive integer',
+      });
+    }
+
+    const view = getView(req, res);
+    if (!view) return;
+
+    const forecast = await loadProductForecast(
+      String(productId),
+      req.user.id,
+      view
+    );
+    if (!forecast) return res.status(404).json({ message: 'Not found' });
+
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="product-${productId}-forecast.csv"`
+    );
+    return res.status(200).send(forecastToCsv(forecast, view));
+  } catch (e) {
+    return res.status(500).json({ message: e.message });
   }
 };
 
@@ -143,7 +257,7 @@ exports.getAllTrends = async (req, res) => {
     const allData =
       view === 'yearly'
         ? await Forecast.getAllYearlyDemand(req.user.id)
-        : await Forecast.getAllMonthlyDemand(req.user.id, 24);
+        : await Forecast.getAllMonthlyDemand(req.user.id, 12);
 
     const grouped = {};
     allData.forEach(row => {
